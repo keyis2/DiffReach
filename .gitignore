@@ -1,5 +1,5 @@
 .DS_Store
-*/__pycache__/*
+__pycache__/
 *.pyc
 .vscode/
 output/
@@ -7,3 +7,10 @@ output/
 *.txt
 *.npz
 *.pdf
+
+.venv/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.ipynb_checkpoints/
