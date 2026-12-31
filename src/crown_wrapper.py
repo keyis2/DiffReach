@@ -1,6 +1,5 @@
 from collections import namedtuple
-from pathlib import Path
-from typing import Callable, Literal, Sequence, Tuple, Union
+from typing import Callable, Union
 
 import jax
 import jax.numpy as jnp
@@ -16,7 +15,6 @@ code adapted from immrax.
 """
 
 bound_propagation = jv.src.bound_propagation
-bound_utils = jv.src.bound_utils
 concretization = jv.src.concretization
 synthetic_primitives = jv.src.synthetic_primitives
 backward_crown = jv.src.linear.backward_crown
@@ -44,6 +42,14 @@ class LinFunExtractionConcretizer(concretization.BackwardConcretizer):
         return self._base_transform.concretize_args(primitive)
 
     def concrete_bound(self, graph, inputs, env, node_ref):
+        # Let CROWN bound inputs to nonlinearities as usual. For the single
+        # vector output, stop before concretization to retain both affine forms.
+        # Subgraph outputs can alias the same graph node under different variables.
+        if env[node_ref] is not env[graph.outputs[0]]:
+            return backward_crown.backward_crown_concretizer.concrete_bound(
+                graph, inputs, env, node_ref
+            )
+
         initial_lin_expression = linear_relaxations.LinearExpression(
             self._obj, jnp.zeros(self._obj.shape[:1])
         )
@@ -115,58 +121,11 @@ def crown(
             synthetic_primitives.hoist_constant_computations,
         )
 
-        # We are first going to obtain intermediate bounds for all the activation
-        # of the network, so that the backward propagation of the extraction can be
-        # done.
-        bound_retriever_algorithm = bound_utils.BoundRetrieverAlgorithm(
-            concretization.BackwardConcretizingAlgorithm(
-                backward_crown.backward_crown_concretizer
-            )
+        extractor = LinFunExtractionConcretizer(
+            backward_crown.backward_crown_transform, (0,), obj
         )
-        # BoundRetrieverAlgorithm wraps an existing algorithm and captures all of
-        # the intermediate bound it generates.
-        bound_propagation.bound_propagation(
-            bound_retriever_algorithm,
-            f_wrapped,
-            bound,
-            graph_simplifier=default_simplifier_without_linear,
-        )
-        intermediate_bounds = bound_retriever_algorithm.concrete_bounds
-        # Now that we have extracted all intermediate bounds, we create a
-        # FixedBoundApplier. This is a forward transform that pretends to compute
-        # bounds, but actually just look them up in a dict of precomputed bounds.
-        fwd_bound_applier = bound_utils.FixedBoundApplier(intermediate_bounds)
-
-        # # Let's define what node we are interested in capturing linear functions
-        # # for. If needed, this could be extracted and given as argument to this
-        # # function, or as a callback that would compute which nodes to target.
-        # input_indices = [(i,) for i, _ in enumerate(bounds)]
-        # # We're propagating to the first input.
-        # target_index = input_indices[0]
-
-        target_index = (0,)
-
-        # Create the concretizer. See the class definition above. The definition
-        # of a "concretized_bound" for this one is "Obj linear function
-        # reformulated as a linear function of target index".
-        # Note: If there is a need to handle a network with multiple output, it
-        # should be easy to extend by making obj here a dict mapping output node to
-        # objective on that output node.
-        extracting_concretizer = LinFunExtractionConcretizer(
-            backward_crown.backward_crown_transform, target_index, obj
-        )
-        # BackwardAlgorithmForwardConcretization uses:
-        #  - A forward transform to compute all intermediate bounds (here a bound
-        #    applier that just look them up).
-        #  - A backward concretizer to compute all final bounds (which we have here
-        #    defined as the linear function of the target index).
-        fwd_bwd_alg = concretization.BackwardAlgorithmForwardConcretization
-        lin_fun_extractor_algorithm = fwd_bwd_alg(
-            fwd_bound_applier, extracting_concretizer
-        )
-        # We get one target_linfuns per output.
         target_linfuns, _ = bound_propagation.bound_propagation(
-            lin_fun_extractor_algorithm,
+            concretization.BackwardConcretizingAlgorithm(extractor),
             f_wrapped,
             bound,
             graph_simplifier=default_simplifier_without_linear,
@@ -178,6 +137,5 @@ def crown(
             ld=target_linfuns[0].offset[:out_len],
             ud=-target_linfuns[0].offset[out_len:],
         )
-        # return target_linfuns
 
     return F

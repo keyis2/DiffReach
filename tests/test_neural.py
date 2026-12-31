@@ -5,6 +5,7 @@ import pytest
 
 from src.crown_wrapper import crown
 from src.reachability import build_linear_tm, impose_control_w_crown
+from src.rhs_eval_nn import build_auto_rhs_nn
 from src.taylor_model import Interval
 
 
@@ -31,3 +32,18 @@ def test_controller_state_remainder(with_reference):
         np.testing.assert_allclose(out.P.L[0, 2], [0., 8., -2., 0.])
         assert out.P.c.dtype == hi.dtype
         assert tm.P.c[0, 2] == 99. and tm.R.hi[0, 2] == 0.
+
+
+@jax.enable_x64(True)
+def test_relu_dynamics_enclose_samples():
+    tm = build_linear_tm(jnp.array([[0.], [2.]]), jnp.ones((2, 1)), dtype=jnp.float64)
+    tm.R = Interval(jnp.full((2, 1), -.25), jnp.full((2, 1), .5))
+    hi = jnp.array([[0., 1.], [0., 1.]])
+    poly, model = build_auto_rhs_nn(jax.nn.relu, D=1, V=2)
+    out = jax.jit(model)(tm, -hi, hi)
+    # Second batch stays in the active region.
+    np.testing.assert_allclose(poly(tm.P, -hi, hi).L[1], tm.P.L[1])
+    z = jnp.linspace(-1., 1., 17)
+    center = out.P.c + out.P.L[:, :, 1] * z
+    assert jnp.all(center + out.R.lo <= jax.nn.relu(tm.P.c + z + tm.R.lo) + 1e-10)
+    assert jnp.all(center + out.R.hi >= jax.nn.relu(tm.P.c + z + tm.R.hi) - 1e-10)
