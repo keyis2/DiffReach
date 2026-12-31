@@ -232,67 +232,32 @@ class CT_Dyn_Reach(CT_Dyn_Sys):
         return times, lowers, uppers, xF, init_shrinked
 
 def impose_control_w_crown(new_x0: QuadTM,
-                                     crown_nn: Callable,
-                                     eval_lo: jax.Array,
-                                     eval_hi: jax.Array,
-                                     D_s: int,
-                                     D_a: int, reference: Optional[Array] = None
-                                     ) -> QuadTM:
-    dtype = eval_lo.dtype
-    R_lo = new_x0.R.lo[:, :D_s]
-    R_hi = new_x0.R.hi[:, :D_s]
-    # f_wrapped_r adds disturbances in affine output order: state, reference.
-    input_lo = jnp.concatenate([eval_lo, R_lo], axis=1)
-    input_hi = jnp.concatenate([eval_hi, R_hi], axis=1)
-    if reference is not None:
-        zeros = jnp.zeros_like(reference, dtype=dtype)
-        input_lo = jnp.concatenate([input_lo, zeros], axis=1)
-        input_hi = jnp.concatenate([input_hi, zeros], axis=1)
-    if settings.CONFIG["FP64_IN_CROWN"]:
-        input_lo = input_lo.astype(jnp.float64)
-        input_hi = input_hi.astype(jnp.float64)
-
-    affine_weight = new_x0.P.L[:, :D_s]   # [B,D_s,V (D_s+D_a+1)]
-    affine_coeff = new_x0.P.c[:, :D_s] # [B,D_s]
-
-    if reference is not None:
-        affine_weight = jnp.concatenate([affine_weight, jnp.zeros((affine_weight.shape[0], reference.shape[1], affine_weight.shape[2]), dtype=dtype)], axis=1) # [B,D_s+D_ref,V]
-        affine_coeff = jnp.concatenate([affine_coeff, reference], axis=1) # [B,D_s+D_ref]
-
-    if settings.CONFIG["FP64_IN_CROWN"]:
-        affine_weight = affine_weight.astype(jnp.float64)
-        affine_coeff = affine_coeff.astype(jnp.float64)
-
-    def _one(lo, hi, a_weight, a_coeff):
-        res = crown_nn(Interval(lo, hi), a_weight, a_coeff)   # -> CROWNResult(lC,uC,ld,ud)
-        # Use lC as the shared slope; ld/ud as lower/upper biases.
-        T  = res.lC   # [D_a, V]
-        bl = res.ld                  # [D_a]
-        bu = res.ud                  # [D_a]
-        return T, bl, bu
-    T, bl, bu = jax.vmap(_one)(input_lo, input_hi, affine_weight, affine_coeff)             # T:[B,D_a,V+D_ref+D_s]
-
-    T=T.astype(dtype)
-    bl=bl.astype(dtype)
-    bu=bu.astype(dtype)
-
-    V = eval_lo.shape[1]
-    T_r = T[:, :, V:V + D_s]
-    T_r_pos = jnp.where(T_r>=0, T_r, jnp.zeros_like(T_r))
-    T_r_neg = jnp.where(T_r<0, T_r, jnp.zeros_like(T_r))
-    bl = bl + (T_r_pos @ R_lo[:, :, None] + T_r_neg @ R_hi[:, :, None]).squeeze(-1)  # [B,D]
-    bu = bu + (T_r_pos @ R_hi[:, :, None] + T_r_neg @ R_lo[:, :, None]).squeeze(-1)  # [B,D]
-
-    c_vec = 0.5 * (bl + bu)
-    r_vec = 0.5 * (bu - bl)
+                           crown_nn: Callable,
+                           eval_lo: jax.Array,
+                           eval_hi: jax.Array,
+                           D_s: int,
+                           D_a: int,
+                           reference: Optional[Array] = None) -> QuadTM:
+    from src.crown_wrapper import affine_crown
 
     P, R = new_x0.P, new_x0.R
+    weight, coeff = P.L[:, :D_s], P.c[:, :D_s]
+    if reference is not None:
+        # Fixed references extend the affine output after the state rows.
+        zeros = jnp.zeros((*reference.shape, P.V), dtype=weight.dtype)
+        weight = jnp.concatenate((weight, zeros), axis=1)
+        coeff = jnp.concatenate((coeff, reference), axis=1)
+
+    slope, center, radius = affine_crown(
+        crown_nn, eval_lo, eval_hi, weight, coeff, eval_lo.dtype,
+        Interval(R.lo[:, :D_s], R.hi[:, :D_s]),
+    )
     return QuadTM(
-        QuadPoly(P.c.at[:, D_s:].set(c_vec),
-                 P.L.at[:, D_s:].set(T[:, :, :V]),
+        QuadPoly(P.c.at[:, D_s:].set(center),
+                 P.L.at[:, D_s:].set(slope),
                  P.Lt.at[:, D_s:].set(0), P.out_shape),
-        Interval(R.lo.at[:, D_s:].set(-r_vec),
-                 R.hi.at[:, D_s:].set(r_vec), R.out_shape),
+        Interval(R.lo.at[:, D_s:].set(-radius),
+                 R.hi.at[:, D_s:].set(radius), R.out_shape),
     )
 
 

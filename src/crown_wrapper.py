@@ -80,6 +80,50 @@ class CROWNResult(namedtuple("CROWNResult", ["lC", "uC", "ld", "ud"])):
             return Interval((self.lC @ x).squeeze(-1) + self.ld, (self.uC @ x).squeeze(-1) + self.ud)
 
 
+def affine_crown(crown_nn, box_lo, box_hi, weight, coeff, output_dtype,
+                 remainder: Interval | None = None):
+    """Return batched slope, center and radius over the retained variables z.
+
+    With disturbances, CROWN sees [z, state remainder, zero reference noise].
+    Only the first V columns are retained in the Taylor polynomial.
+    """
+    V = box_lo.shape[1]
+    lo, hi = box_lo, box_hi
+    if remainder is not None:
+        fixed = weight.shape[1] - remainder.lo.shape[1]
+        zeros = jnp.zeros((lo.shape[0], fixed), dtype=lo.dtype)
+        lo = jnp.concatenate((lo, remainder.lo, zeros), axis=1)
+        hi = jnp.concatenate((hi, remainder.hi, zeros), axis=1)
+
+    if settings.CONFIG["FP64_IN_CROWN"]:
+        lo, hi = lo.astype(jnp.float64), hi.astype(jnp.float64)
+        weight, coeff = weight.astype(jnp.float64), coeff.astype(jnp.float64)
+
+    def one(l, h, w, c):
+        res = crown_nn(Interval(l, h), w, c)
+        return res.lC, res.uC, res.ld, res.ud
+
+    lower, upper, bl, bu = jax.vmap(one)(lo, hi, weight, coeff)
+
+    if remainder is not None:
+        # Eliminate each disturbance using its own bound's slope.
+        state = slice(V, V + remainder.lo.shape[1])
+        lR, uR = lower[..., state], upper[..., state]
+        rl, rh = remainder.lo[:, None, :], remainder.hi[:, None, :]
+        bl = bl + jnp.sum(lR * jnp.where(lR >= 0, rl, rh), axis=-1)
+        bu = bu + jnp.sum(uR * jnp.where(uR >= 0, rh, rl), axis=-1)
+
+    # For slopes T-d and T+d, subtract/add max_z d @ z from/to the
+    # respective biases. This also works on asymmetric and point boxes.
+    lower, upper = lower[..., :V], upper[..., :V]
+    slope = (lower + upper) * 0.5
+    d = (upper - lower) * 0.5
+    slack = jnp.maximum(d * lo[:, None, :V], d * hi[:, None, :V]).sum(axis=-1)
+    center = (bl + bu) * 0.5
+    radius = (bu - bl) * 0.5 + slack
+    return slope.astype(output_dtype), center.astype(output_dtype), radius.astype(output_dtype)
+
+
 def crown(
     f: Callable[..., jax.Array], in_len:int, out_len: int, enable_r:bool = False
 ) -> Callable[..., CROWNResult]:
