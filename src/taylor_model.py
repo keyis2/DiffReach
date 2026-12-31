@@ -175,19 +175,9 @@ class QuadTM:
         box_lo: Array,
         box_hi: Array,
     ) -> "QuadTM":
-        """
-        Truncate a QuadTM to an affine TM.
-        Keeps P_aff (Lt dropped) and moves Lt's contribution into the remainder.
-
-        Result:
-        TM_out = (c + L·z) + (R + I_trunc) = (c + L'·z) + R,
-        where I_trunc bounds ((Lt_t * t + (Lt_x·x)) * t) over the box. I_trunc is absorbed into L'.
-        """
-        P_aff = self.P.truncate_to_affine(box_lo, box_hi)
-        return QuadTM(P_aff, self.R)
-        # P_aff, I_trunc = self.P._truncate_to_affine(box_lo, box_hi)
-        # R_out = self.R.add(I_trunc)
-        # return QuadTM(P_aff, R_out)
+        """Enclose the dropped time products independently of the retained variables."""
+        affine, dropped = self.P._truncate_to_affine(box_lo, box_hi)
+        return QuadTM(affine.with_shape(self.P.out_shape), self.R.add(dropped))
 
     def _mul_ctrunc1(
         self,

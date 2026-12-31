@@ -38,3 +38,14 @@ def test_time_dependent_composition_distinguishes_endpoint_and_tube(monkeypatch)
         result = outer.compose_affine(inner, 0.25)
         np.testing.assert_allclose(result.R.lo, [[lower]])
         np.testing.assert_allclose(result.R.hi, [[0.5]])
+
+
+def test_affine_truncation_preserves_dependence_on_spatial_variables():
+    # At x=1 the product t*x ranges over [0, 1]. Folding this uncertainty
+    # into the coefficient of x would fix it to a single value there.
+    tm = QuadTM.var(1, 1, 2, 1)
+    tm.P.Lt = tm.P.L
+    out = tm.truncate_to_affine(jnp.array([[0., -1.]]), jnp.array([[1., 1.]]))
+    point = jnp.array([[0., 1.]])
+    bounds = out.eval_interval(point, point)
+    assert bounds.lo.item() <= 1.0 and bounds.hi.item() >= 2.0
