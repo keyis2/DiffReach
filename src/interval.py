@@ -412,11 +412,16 @@ def iv_tanh(I: Interval) -> Interval:
     return Interval(jnp.tanh(I.lo), jnp.tanh(I.hi))
 
 def iv_tan(Iv: Interval) -> Interval:
-    # On a branch tan increases. Also check endpoint ordering to catch
-    # crossings lost to rounding in the period calculation.
+    # On a span shorter than pi, a pole reverses endpoint order.
+    # Also catch endpoints rounded to the nearest representable pole:
+    # |cos(x)| <= distance to the pole <= half a floating-point step.
+    def at_pole(x):
+        step = jnp.spacing(jax.lax.stop_gradient(x))
+        return jnp.abs(jnp.cos(x)) <= 0.5 * jnp.abs(step)
+
     lo, hi = jnp.tan(Iv.lo), jnp.tan(Iv.hi)
-    pole = _contains_multiple(Iv.lo, Iv.hi, jnp.pi / 2, jnp.pi, eps=0)
-    return Interval(lo, hi, Iv.out_shape)._unbounded_where(pole | (lo > hi))
+    pole = (Iv.hi - Iv.lo >= jnp.pi) | (lo > hi) | at_pole(Iv.lo) | at_pole(Iv.hi)
+    return Interval(lo, hi, Iv.out_shape)._unbounded_where(pole)
 
 def iv_exp(I: Interval) -> Interval:
     return Interval(jnp.exp(I.lo), jnp.exp(I.hi))

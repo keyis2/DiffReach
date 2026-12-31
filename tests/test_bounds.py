@@ -42,11 +42,16 @@ def test_jit_domains():
 
     x = Interval(jnp.array([[-2., -1., 0., 0.25, 1.5]]),
                  jnp.array([[-1.8, 0.1, 1., 1., 1.6]]))
-    for result, invalid in zip(bounds(x), [[1, 2]]*2 + [[0, 1, 2], [0, 1], [0, 1, 2], [0, 1, 2]] + [[4]]*3):
+    nonpositive = [0, 1, 2]
+    invalid_lanes = [[1, 2], [1, 2], nonpositive, [0, 1], nonpositive, nonpositive] + [[4]]*3
+    for result, invalid in zip(bounds(x), invalid_lanes, strict=True):
         mask = np.isin(np.arange(5), invalid)[None, :]
         np.testing.assert_array_equal(jnp.isneginf(result.lo), mask)
         np.testing.assert_array_equal(jnp.isposinf(result.hi), mask)
         assert jnp.all(result.lo <= result.hi)
+
+    poles = jnp.array([[-math.pi/2, math.pi/2, 3*math.pi/2]])
+    assert jnp.isinf(jax.jit(iv.iv_tan)(Interval(poles, poles)).width()).all()
 
 
 def check_residual(a, out, fn, lo, hi):
@@ -83,15 +88,21 @@ def test_signed_residual_and_affine():
 
 def test_one_sided_and_constant():
     lo, hi = jnp.array([[0.9]]), jnp.array([[1.]])
+
+    @jax.jit
     def apply(x):
         return _tm_unary_lagrange2(x, jnp.log, lambda c: 1/c, lambda c: -1/c**2,
                                    lo, hi, iv.iv_log, iv.iv_log_fpp, iv.iv_log_fppp)
+
     a = QuadTM.var(1, 1, 1, 0)
     a.P.c = jnp.ones((1, 1))
-    check_residual(a, jax.jit(apply)(a), np.log, lo, hi)
+    check_residual(a, apply(a), np.log, lo, hi)
+    constant = QuadTM.const(1, 1, 1, 2.)
+    constant.R = Interval.unit(1, 1).scale(0.1)
+    check_residual(constant, apply(constant), np.log, lo, hi)
     constant = QuadTM.const(1, 1, 1, 1e-9)
     constant.R = Interval.unit(1, 1).scale(2e-9)
-    out = jax.jit(apply)(constant)
+    out = apply(constant)
     assert jnp.isneginf(out.R.lo).all() and jnp.isposinf(out.R.hi).all()
 
 
@@ -107,3 +118,21 @@ def test_reciprocal_and_division(monkeypatch):
         check_residual(a, compiled(a)[0], np.reciprocal, lo, hi)
         for out in compiled(QuadTM.var(1, 1, 2, 1)):
             assert jnp.isneginf(out.R.lo).all() and jnp.isposinf(out.R.hi).all()
+
+
+def test_jit_tangent_residual_and_gradient():
+    lo, hi = jnp.array([[0., -1.]]), jnp.ones((1, 2))
+    a = QuadTM.var(1, 1, 2, 0).scale(0.1)
+    a.P.c = jnp.array([[0.7]])
+
+    def apply(x):
+        return _tm_unary_lagrange2(
+            x, jnp.tan, lambda c: 1/jnp.cos(c)**2, lambda c: 2*jnp.tan(c)/jnp.cos(c)**2,
+            lo, hi, iv.iv_tan, iv.iv_tan_fpp, iv.iv_tan_fppp,
+        )
+
+    check_residual(a, jax.jit(apply)(a), np.tan, lo, hi)
+    grads = jax.jit(jax.grad(lambda x: apply(x).R.width().sum()))(a)
+    assert all(jnp.isfinite(leaf).all() for leaf in jax.tree.leaves(grads))
+    a.P.c = jnp.array([[1.5]])
+    assert jnp.isinf(jax.jit(apply)(a).R.width()).all()
