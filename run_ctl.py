@@ -18,7 +18,7 @@ from src.utils.load import (
     load_controller,
 )
 
-from src.systems import CT_Ctl_Sys, DT_Ctl_Sys
+from src.systems import CT_Ctl_Sys, DT_Ctl_Sys, _horizon_intervals, _positive_step_count
 from src.reachability import CT_Ctl_Reach, DT_Ctl_Reach
 from src.reachability_baseline import CT_Ctl_Reach_immrax
 from run_dyn import Launcher_DynSys
@@ -54,12 +54,9 @@ class Launcher_CtlSys(Launcher_DynSys):
     def _build_system(self):
         assert self.D_a > 0, "This launcher is for systems with control."
         if self.discrete:
-            self.step_size: int = int (self.cfg["step_size"])
-            assert self.step_size == 1, "Discrete-time dynamics only support step_size=1."
             self.dynamics_class = DT_Ctl_Sys
             self.reach_class = DT_Ctl_Reach
         else:
-            self.step_size: float = float(self.cfg["step_size"])
             self.dynamics_class = CT_Ctl_Sys
             if self.cfg.get("engine", "") == "immrax":
                 print("[info] Using immrax-based reachability engine.")
@@ -69,8 +66,13 @@ class Launcher_CtlSys(Launcher_DynSys):
                 self.reach_class = CT_Ctl_Reach
 
         self.controller_path: str = str(self.cfg["controller"])
-        self.n_steps_per_control: int = int(self.cfg["n_steps_per_control"])
-        self.control_steps: int = int(round(self.n_total_steps / self.n_steps_per_control))
+        self.n_steps_per_control = _positive_step_count(
+            self.cfg["n_steps_per_control"], "n_steps_per_control"
+        )
+        self.control_steps = _horizon_intervals(
+            self.n_total_steps, self.n_steps_per_control, "n_steps_per_control"
+        )
+        self._load_reference_seq()
         print(f"[info] Building reach function with n_total_steps={self.n_total_steps}, "
               f"step_size={self.step_size}, control_steps={self.control_steps}, n_steps_per_control={self.n_steps_per_control} "
               f"and B={self.B}...")
@@ -101,8 +103,6 @@ class Launcher_CtlSys(Launcher_DynSys):
                 step_size=self.step_size,
                 reference_dim=self.reference_dim
             )
-
-        self._load_reference_seq()
 
     def _simulate(self):
         return super()._simulate(reference_seq = self.reference_seq) 
