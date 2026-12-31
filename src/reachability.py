@@ -7,7 +7,7 @@ import jax.numpy as jnp
 
 import src.settings as settings
 from src.taylor_model import Interval, QuadPoly, QuadTM
-from src.crown_wrapper import crown
+from src.crown_wrapper import affine_crown, crown
 from src.rhs_eval import build_auto_rhs_analytic
 from src.rhs_eval_nn import build_auto_rhs_nn
 from src.picard import remainder_picard
@@ -242,7 +242,6 @@ def impose_control_w_crown(new_x0: QuadTM,
                            D_s: int,
                            D_a: int,
                            reference: Optional[Array] = None) -> QuadTM:
-    from src.crown_wrapper import affine_crown
 
     P, R = new_x0.P, new_x0.R
     weight, coeff = P.L[:, :D_s], P.c[:, :D_s]

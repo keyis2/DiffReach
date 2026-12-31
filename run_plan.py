@@ -1,23 +1,12 @@
-"""
-Usage:
-  python run.py path/to/config.yaml
-"""
-
 from __future__ import annotations
-import argparse
 from typing import Any, Dict, List
 
-import jax
 import jax.numpy as jnp
-# jax.config.update('jax_platforms', 'cpu')
-jax.config.update("jax_enable_x64", True)
-jax.config.update("jax_default_matmul_precision", "highest")
 
-from src.utils.load import load_yaml
 from src.systems import DT_Plan_Sys, CT_Plan_Sys, _horizon_intervals, _positive_step_count
 from src.reachability import DT_Plan_Reach, CT_Plan_Reach
 from src.reachability_baseline import DT_Plan_Reach_CROWN
-from run_dyn import Launcher_DynSys
+from run_dyn import Launcher_DynSys, run_cli
 
 class Launcher_PlanSys(Launcher_DynSys):
     """High-level orchestrator for a single YAML-driven run."""
@@ -105,20 +94,7 @@ class Launcher_PlanSys(Launcher_DynSys):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("config", type=str, help="Path to YAML config.")
-    parser.add_argument("--sim", action="store_true", help="Run trajectory simulation.")
-    parser.add_argument("--ver", action="store_true", help="Run reachability analysis.")
-    parser.add_argument("--debug", action="store_true", help="Enable debugging output.")
-    parser.add_argument("--load", action="store_true", help="Load results from output directory instead of running.")
-    args = parser.parse_args()
-
-    cfg = load_yaml(args.config)
-    launcher = Launcher_PlanSys(cfg, sim=args.sim, ver=args.ver, debug=args.debug)
-    if args.load:
-        launcher.replay()
-    else:
-        launcher.run()
+    run_cli(Launcher_PlanSys)
 
 
 if __name__ == "__main__":

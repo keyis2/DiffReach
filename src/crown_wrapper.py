@@ -8,7 +8,6 @@ import jax_verify as jv
 from src.taylor_model import Interval
 import src.settings as settings
 
-dtype = jnp.float32 if not settings.CONFIG["FP64_IN_CROWN"] else jnp.float64
 
 """ 
 code adapted from immrax.
@@ -95,7 +94,7 @@ def affine_crown(crown_nn, box_lo, box_hi, weight, coeff, output_dtype,
         lo = jnp.concatenate((lo, remainder.lo, zeros), axis=1)
         hi = jnp.concatenate((hi, remainder.hi, zeros), axis=1)
 
-    if settings.CONFIG["FP64_IN_CROWN"]:
+    if settings.CONFIG["FP64_IN_CROWN"] and jax.config.x64_enabled:
         lo, hi = lo.astype(jnp.float64), hi.astype(jnp.float64)
         weight, coeff = weight.astype(jnp.float64), coeff.astype(jnp.float64)
 
@@ -128,22 +127,13 @@ def crown(
     f: Callable[..., jax.Array], in_len:int, out_len: int, enable_r:bool = False
 ) -> Callable[..., CROWNResult]:
 
-    obj = (jnp.vstack([jnp.eye(out_len, dtype=dtype), -jnp.eye(out_len, dtype=dtype)]))
+    dtype = jnp.float64 if settings.CONFIG["FP64_IN_CROWN"] and jax.config.x64_enabled else jnp.float32
+    eye = jnp.eye(out_len, dtype=dtype)
+    obj = jnp.vstack([eye, -eye])
 
-    def F(init_bound, affine_weight: jax.Array = jnp.eye(in_len, dtype=dtype), affine_coeff: jax.Array = jnp.zeros((in_len,), dtype=dtype) ) -> CROWNResult:
-        """Run CROWN but return linfuns rather than concretized IntervalBounds.
-
-        Parameters
-        ----------
-        bound :
-            Bounds on the inputs of the function.
-
-        Returns
-        -------
-
-
-        """
-
+    def F(init_bound, affine_weight: jax.Array = jnp.eye(in_len, dtype=dtype),
+          affine_coeff: jax.Array = jnp.zeros((in_len,), dtype=dtype)) -> CROWNResult:
+        """Return lower and upper affine forms over the original input box."""
         bound = jv.IntervalBound(init_bound.lo, init_bound.hi)
         def f_wrapped_wo_r(x):
             x = jnp.dot(affine_weight, x) + affine_coeff

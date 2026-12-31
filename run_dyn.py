@@ -1,8 +1,3 @@
-"""
-Usage:
-  python run.py path/to/config.yaml
-"""
-
 from __future__ import annotations
 import argparse
 import time
@@ -10,9 +5,6 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import jax
-# jax.config.update('jax_platforms', 'cpu')
-jax.config.update("jax_enable_x64", True)
-jax.config.update("jax_default_matmul_precision", "highest")
 
 import jax.numpy as jnp
 
@@ -348,7 +340,10 @@ class Launcher_DynSys:
         self._visualize()
 
 
-def main():
+def run_cli(launcher_class):
+    """Apply the command-line precision settings only when running a script."""
+    jax.config.update("jax_enable_x64", True)
+    jax.config.update("jax_default_matmul_precision", "highest")
     parser = argparse.ArgumentParser()
     parser.add_argument("config", type=str, help="Path to YAML config.")
     parser.add_argument("--sim", action="store_true", help="Run trajectory simulation.")
@@ -357,12 +352,19 @@ def main():
     parser.add_argument("--load", action="store_true", help="Load results from output directory instead of running.")
     args = parser.parse_args()
 
+    if not (args.sim or args.ver):
+        parser.error("choose --sim, --ver, or both")
+
     cfg = load_yaml(args.config)
-    launcher = Launcher_DynSys(cfg, sim=args.sim, ver=args.ver, debug=args.debug)
+    launcher = launcher_class(cfg, sim=args.sim, ver=args.ver, debug=args.debug)
     if args.load:
         launcher.replay()
     else:
         launcher.run()
+
+
+def main():
+    run_cli(Launcher_DynSys)
 
 
 if __name__ == "__main__":
