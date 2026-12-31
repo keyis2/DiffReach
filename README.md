@@ -39,7 +39,7 @@ JAX_PLATFORMS=cuda python -c 'import jax; print(jax.devices())'
 
 ### Tests
 
-Add `--group test` to the install command and run the suite from the repository root on a checkout with tests.
+Add `--group test` to the install command and run the suite from the repository root.
 
 ```bash
 python -m pytest -q
@@ -67,8 +67,6 @@ for name, source, steps in (
 ):
     cfg = yaml.safe_load(Path(source).read_text())
     cfg.update(n_total_steps=steps, sim_n_samples=8, splits={}, output_dir=str(root / name))
-    if name == "neural":
-        cfg["dynamics"] = "models/dynamics/dt_dyn/test.onnx"
     (root / f"{name}.yaml").write_text(yaml.safe_dump(cfg))
 PY
 
@@ -91,9 +89,15 @@ Pass a YAML config to the corresponding launcher with `--sim --ver`.
 | Discrete-time neural dynamics and controller | `run_ctl.py` | [`config/dt_ctl/test.yaml`](config/dt_ctl/test.yaml) |
 | Discrete-time neural dynamics with a zero action plan | `run_plan.py` | [`config/dt_plan/test.yaml`](config/dt_plan/test.yaml) |
 
-For the continuous-time plan and discrete-time dynamics configs, copy the YAML and set `dynamics` to the included `models/dynamics/ct_plan/test.onnx` and `models/dynamics/dt_dyn/test.onnx`, respectively. Keep the working directory at the repository root so model paths resolve. On CPU, shorten `n_total_steps`, reduce `sim_n_samples`, and set `splits: {}` for a first run. Discrete-time configs require `step_size: 1`. For control and planning, choose a horizon `n_total_steps` exactly divisible by `n_steps_per_control` or `n_steps_per_plan`, respectively. Size any supplied reference or action sequence to that number of periods.
+Keep the working directory at the repository root so model paths resolve. On CPU, shorten `n_total_steps`, reduce `sim_n_samples`, and set `splits: {}` for a first run. Discrete-time configs require `step_size: 1`. For control and planning, choose a horizon `n_total_steps` exactly divisible by `n_steps_per_control` or `n_steps_per_plan`, respectively. Size any supplied reference or action sequence to that number of periods.
 
 For direct Python use, [`cartpole_reach.ipynb`](cartpole_reach.ipynb) builds the controlled cartpole pipeline and prints final bounds. [`cartpole_pgd.ipynb`](cartpole_pgd.ipynb) differentiates through reachability to search for a nominal initial point with a smaller reachable tube.
+
+## Writing analytical dynamics
+
+Define a pure JAX function `dynamics(x)` that returns one array of state derivatives (continuous time) or successor states (discrete time). The input includes any action coordinates after the state. The loader appends the action derivatives or held actions. See [cartpole](models/dynamics/ct_ctl/cartpole.py) for a controlled example.
+
+The analytical interpreter supports arithmetic, squares, common unary functions, slicing, reshaping, stacking and selected reductions. Nested `jax.jit` functions use the same rules. Unsupported symbolic operations raise an error. Use [the interpreter tests](tests/test_rhs_eval.py) as examples when adding a rule.
 
 ## Interpreting bounds
 
