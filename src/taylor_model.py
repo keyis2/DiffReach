@@ -485,62 +485,12 @@ class QuadTM:
             return self._div_ctrunc1(other, box_lo, box_hi)
         return self._div_ctrunc2(other, box_lo, box_hi)
 
-    def _integrate_time_ctrunc1(self, h: float, box_lo: Array, box_hi: Array) -> "QuadTM":
-        """
-        Indefinite time integration of a linear TM: TM = P + R  →  ∫TM dt.
-        Assumptions:
-        - INPUT polynomial P is affine (Lt == 0).
-        - OUTPUT polynomial may have nonzero Lt (due to t^2 and t*x terms).
-        - box_lo/box_hi provide the range of t (first coord of z).
-
-        Output:
-        P_out = self.P._integrate_time_trunc1()
-        R_out = self.R * max(|t_lo|, |t_hi|)   (per-batch scalar, broadcast over D)
-        """
-        # 1) Polynomial part
-        P_out = self.P._integrate_time_trunc1()
-
-        # 2) Remainder: bound ∫ R dt over t∈[t_lo, t_hi] by ||R|| * max(|t_lo|,|t_hi|)
-        t_lo = box_lo[:, 0:1]   # [B,1]
-        t_hi = box_hi[:, 0:1]   # [B,1]
-        t_mag = jnp.maximum(jnp.abs(t_lo), jnp.abs(t_hi))    # [B,1]
-
-        R_out = self.R.scale(t_mag)
-
-        return QuadTM(P_out, R_out)
-
-    def _integrate_time_ctrunc2(self, h:float, box_lo: Array, box_hi: Array) -> "QuadTM":
-        """
-        Indefinite time integration of a general (order-2) TM: TM = P + R  →  ∫TM dt.
-        Assumptions:
-        - INPUT polynomial P has the partial quadratic form (c, L, Lt).
-        - OUTPUT stays in the same basis; non-representable degree-3 terms from ∫P dt
-        are captured in an interval overflow we add to the TM remainder.
-        - t>=0 on the box (first coord of z).
-
-        Output:
-        P_out  = kept polynomial antiderivative (as in _integrate_time_trunc2)
-        R_out  = (poly-integral overflow) + (R * t_max),  where t_max = max(|t_lo|,|t_hi|)=t_hi for t>=0
-        """
-        # 1) Polynomial: kept + overflow (degree-3) from integrating Lt-terms
-        P_kept, Poly_over = self.P._integrate_time_ctrunc2(box_lo, box_hi)
-
-        # 2) Integrate the existing TM remainder over t-interval
-        t_lo = box_lo[:, 0:1]
-        t_hi = box_hi[:, 0:1]
-        t_mag = jnp.maximum(jnp.abs(t_lo), jnp.abs(t_hi))  # = t_hi if t>=0
-
-        R_int = self.R.scale(t_mag)                        # ∫R dt ∈ R * t_max
-
-        # 3) New TM remainder = polynomial-overflow + integrated remainder
-        R_out = Poly_over.add(R_int)
-
-        return QuadTM(P_kept, R_out)
-
     def integrate_time(self, h: float, box_lo: Array, box_hi: Array) -> "QuadTM":
-        if settings.CONFIG["TRUNCATE_TO_AFFINE"]:
-            return self._integrate_time_ctrunc1(h, box_lo, box_hi)
-        return self._integrate_time_ctrunc2(h, box_lo, box_hi)
+        """Enclose the integral from zero to each time in the step box [0, h]."""
+        kept, overflow = self.P.integrate_time_ctrunc(box_lo, box_hi)
+        # A one-sided remainder must also include its zero integral at t = 0.
+        times = Interval(box_lo[:, :1], box_hi[:, :1])
+        return QuadTM(kept, overflow.add(self.R.mul(times)))
 
     def evaluate_time(self, h: float) -> "QuadTM":
         return QuadTM(self.P.evaluate_time(h), self.R)
@@ -562,8 +512,12 @@ class QuadTM:
         poly = self.P.compose_affine(other.P)
         # R_total = R + (L + t*Lt)·R_other
         R_total = self.R.add(other.R.affine(self.P.L[:, :, 1:]))
-        R_total = R_total.add(other.R.affine(self.P.Lt[:, :, 1:]).scale(h))
-        return QuadTM(poly, R_total)
+        time_term = other.R.affine(self.P.Lt[:, :, 1:])
+        if settings.CONFIG["BOUND_TIME_STEP"]:
+            time_term = time_term.scale(h)
+        else:
+            time_term = time_term.mul(Interval.unit_t(self.B, self.D, h, self.P.c.dtype))
+        return QuadTM(poly, R_total.add(time_term))
 
     def log(self, prefix: str = "QuadTM", dim=None):
         jax.debug.print(f"------ {prefix} ------")

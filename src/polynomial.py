@@ -1202,7 +1202,7 @@ class QuadPoly:
 
     def integrate_time_ctrunc(self, box_lo: Array, box_hi: Array) -> Tuple["QuadPoly", Interval]:
         if settings.CONFIG["TRUNCATE_TO_AFFINE"]:
-            raise NotImplementedError("Affine integration with overflow not implemented.")
+            return self._integrate_time_ctrunc1(box_lo, box_hi)
         return self._integrate_time_ctrunc2(box_lo, box_hi)
 
     # ---- Time substitution t := h, folding to degree-1 form ----
