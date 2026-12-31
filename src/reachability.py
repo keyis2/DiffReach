@@ -241,12 +241,13 @@ def impose_control_w_crown(new_x0: QuadTM,
     dtype = eval_lo.dtype
     R_lo = new_x0.R.lo[:, :D_s]
     R_hi = new_x0.R.hi[:, :D_s]
-    if reference is None:
-        input_lo = jnp.concatenate([eval_lo, R_lo], axis=1) # [B,V+D]
-        input_hi = jnp.concatenate([eval_hi, R_hi], axis=1)
-    else:
-        input_lo = jnp.concatenate([eval_lo, jnp.zeros_like(reference, dtype=dtype), R_lo], axis=1) # [B,V+D_ref+D_s]
-        input_hi = jnp.concatenate([eval_hi, jnp.zeros_like(reference, dtype=dtype), R_hi], axis=1)
+    # f_wrapped_r adds disturbances in affine output order: state, reference.
+    input_lo = jnp.concatenate([eval_lo, R_lo], axis=1)
+    input_hi = jnp.concatenate([eval_hi, R_hi], axis=1)
+    if reference is not None:
+        zeros = jnp.zeros_like(reference, dtype=dtype)
+        input_lo = jnp.concatenate([input_lo, zeros], axis=1)
+        input_hi = jnp.concatenate([input_hi, zeros], axis=1)
     if settings.CONFIG["FP64_IN_CROWN"]:
         input_lo = input_lo.astype(jnp.float64)
         input_hi = input_hi.astype(jnp.float64)
@@ -275,34 +276,25 @@ def impose_control_w_crown(new_x0: QuadTM,
     bl=bl.astype(dtype)
     bu=bu.astype(dtype)
 
-    T_r = T[:, :, -D_s:]
+    V = eval_lo.shape[1]
+    T_r = T[:, :, V:V + D_s]
     T_r_pos = jnp.where(T_r>=0, T_r, jnp.zeros_like(T_r))
     T_r_neg = jnp.where(T_r<0, T_r, jnp.zeros_like(T_r))
     bl = bl + (T_r_pos @ R_lo[:, :, None] + T_r_neg @ R_hi[:, :, None]).squeeze(-1)  # [B,D]
     bu = bu + (T_r_pos @ R_hi[:, :, None] + T_r_neg @ R_lo[:, :, None]).squeeze(-1)  # [B,D]
 
-    # debug: zero action
-    # B,D_s = X_box.lo.shape[0], X_box.lo.shape[1]
-    # T = jnp.zeros((B, D_a, D_s), dtype=jnp.float64)
-    # bl = jnp.zeros((B, D_a), dtype=jnp.float64)
-    # bu = jnp.zeros((B, D_a), dtype=jnp.float64)
+    c_vec = 0.5 * (bl + bu)
+    r_vec = 0.5 * (bu - bl)
 
-    # Bias center and slack
-    c_vec = 0.5 * (bl + bu)                          # [B,D_a]
-    r_vec = 0.5 * (bu - bl)                          # [B,D_a]
+    P, R = new_x0.P, new_x0.R
+    return QuadTM(
+        QuadPoly(P.c.at[:, D_s:].set(c_vec),
+                 P.L.at[:, D_s:].set(T[:, :, :V]),
+                 P.Lt.at[:, D_s:].set(0), P.out_shape),
+        Interval(R.lo.at[:, D_s:].set(-r_vec),
+                 R.hi.at[:, D_s:].set(r_vec), R.out_shape),
+    )
 
-    # Remainder propagation + slack
-
-    # Overwrite last D_a coords
-    P = new_x0.P
-    P.c = P.c.at[:, D_s:].set(c_vec)
-    P.L = P.L.at[:, D_s:].set(T[:, :, :P.L.shape[2]])
-
-    R = new_x0.R
-    R.lo = R.lo.at[:, D_s:].set(-r_vec)
-    R.hi = R.hi.at[:, D_s:].set(r_vec)
-
-    return QuadTM(P, R)
 
 class CT_Ctl_Reach(CT_Ctl_Sys):
     """Neural-network controlled system reachability.
