@@ -220,6 +220,13 @@ class Launcher_DynSys:
 
     def _report(self) -> None:
         print("Total steps: ", self.n_total_steps)
+        if not jnp.all(jnp.isfinite(self.lowers) & jnp.isfinite(self.uppers) & (self.lowers <= self.uppers)):
+            print("[warning] Invalid or nonfinite bounds. Verification is inconclusive.")
+            return
+        if not jnp.all(self.shrinked):
+            failed = int(jnp.count_nonzero(~self.shrinked.astype(bool)))
+            print(f"[warning] Picard inclusion failed for {failed} of {self.shrinked.size} "
+                  "component checks. Verification is inconclusive. Check step_size and init_remainder.")
         agg_L = jnp.min(self.lowers, axis=0)[None]  # [1, n_total_steps+1, D]
         agg_U = jnp.max(self.uppers, axis=0)[None]  # [1, n_total_steps+1, D]
 
@@ -231,12 +238,7 @@ class Launcher_DynSys:
             hi_i = float(agg_U[0, -1, i])
             print(f"{name}(T) ∈ [{lo_i}, {hi_i}]")
         vol = float(calculate_volume(self.lowers[..., :self.D_s], self.uppers[..., :self.D_s], union_init=True))
-        print(f"vag volume = {vol:.6e}")
-
-        # Picard initial shrinkage report
-        picard_shrinked_rate =  self.shrinked.sum() / self.shrinked.size
-        if picard_shrinked_rate < 1:
-            print(f"[info] Picard shrinked {picard_shrinked_rate*100:.2f}% of partitions across all steps. The result might be very conservative or unsound.")
+        print(f"Mean normalized volume = {vol:.6e}")
 
         if self.trajs is not None:
             # soundness check
@@ -340,7 +342,8 @@ class Launcher_DynSys:
     def replay(self) -> None:
         print(f"[info] Loading results from {self.output_dir}...")
         self._load_results()
-        self._report()
+        if self.ver:
+            self._report()
         self._visualize()
 
 
