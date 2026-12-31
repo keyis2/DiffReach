@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from src import interval as iv
+from src import interval as iv, settings
 from src.interval import Interval
 from src.polynomial import QuadPoly
 from src.taylor_model import QuadTM, _tm_unary_lagrange1, _tm_unary_lagrange2
@@ -93,3 +93,17 @@ def test_one_sided_and_constant():
     constant.R = Interval.unit(1, 1).scale(2e-9)
     out = jax.jit(apply)(constant)
     assert jnp.isneginf(out.R.lo).all() and jnp.isposinf(out.R.hi).all()
+
+
+def test_reciprocal_and_division(monkeypatch):
+    lo, hi = jnp.array([[0., -1.]]), jnp.ones((1, 2))
+    a = QuadTM.var(1, 1, 2, 0).scale(0.2)
+    a.P.c = jnp.array([[2.]])
+    for affine in (True, False):
+        monkeypatch.setitem(settings.CONFIG, "TRUNCATE_TO_AFFINE", affine)
+        def apply(x):
+            return x.recip(lo, hi), QuadTM.zeros(1, 1, 2).div(x, lo, hi)
+        compiled = jax.jit(apply)
+        check_residual(a, compiled(a)[0], np.reciprocal, lo, hi)
+        for out in compiled(QuadTM.var(1, 1, 2, 1)):
+            assert jnp.isneginf(out.R.lo).all() and jnp.isposinf(out.R.hi).all()
