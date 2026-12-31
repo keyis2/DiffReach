@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -6,6 +8,7 @@ import pytest
 from src.reachability import CT_Ctl_Reach, CT_Plan_Reach, DT_Ctl_Reach, DT_Plan_Reach
 from src.reachability_baseline import CT_Dyn_Reach_immrax, DT_Plan_Reach_CROWN
 from src.systems import CT_Ctl_Sys, CT_Plan_Sys, DT_Ctl_Sys, DT_Plan_Sys
+from src.utils.load import load_nn_dynamics
 
 
 def ct_rhs(z):
@@ -96,6 +99,37 @@ def test_plan_horizon(reach_class, rhs, step_size):
             system.verify(boxes, boxes, 4, invalid)
     with pytest.raises(ValueError, match="action_seq.*shape"):
         system.verify(boxes, boxes, 4, actions[None, ...])
+
+
+@pytest.mark.parametrize("box_dtype", [jnp.float32, jnp.float64])
+def test_crown_onnx_plan_with_x64(box_dtype):
+    model = Path(__file__).resolve().parents[1] / "models/dynamics/dt_plan/test.onnx"
+    with jax.enable_x64():
+        rhs = load_nn_dynamics(str(model), 2, 2, discrete=True)
+        system = DT_Plan_Reach_CROWN(rhs, 2, 2, nn_dyn=True, n_steps_per_plan=1, step_size=1)
+        lo = jnp.array([-0.4, -0.4, 0.0, 0.0], dtype=box_dtype)
+        hi = jnp.array([-0.3, -0.3, 0.0, 0.0], dtype=box_dtype)
+        actions = jnp.zeros((1, 1, 2), dtype=jnp.float64)
+
+        verify = jax.jit(system.verify, static_argnames=("n_total_steps",))
+        times, lower, upper, _, _ = verify(lo[None, :], hi[None, :], 1, actions)
+        simulate = jax.jit(system.simulate, static_argnames=("n_total_steps", "n_samples"))
+        sim_times, samples = simulate(
+            lo.astype(jnp.float64), hi.astype(jnp.float64), 1, actions, n_samples=4
+        )
+
+        np.testing.assert_array_equal(times, sim_times)
+        assert lower.shape == upper.shape == (1, 1, 2, 4)
+        assert samples.shape == (4, 1, 2, 4)
+        assert (np.ptp(samples[:, 0, 0, :2], axis=0) > 0).all()
+        assert lower.dtype == upper.dtype == jnp.float64
+        np.testing.assert_array_equal(lower[0, 0, 0], lo)
+        np.testing.assert_array_equal(upper[0, 0, 0], hi)
+        assert np.isfinite(lower).all() and np.isfinite(upper).all()
+        assert (lower <= upper).all()
+        assert (upper[0, 0, 1, :2] > lower[0, 0, 1, :2]).all()
+        assert (lower[0] <= samples + 1e-12).all()
+        assert (samples <= upper[0] + 1e-12).all()
 
 
 @pytest.mark.parametrize(

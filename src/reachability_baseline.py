@@ -19,15 +19,8 @@ from diffrax import Dopri5, Euler, ODETerm, SaveAt, StepTo, diffeqsolve
 import immrax as irx
 
 class DT_Plan_Reach_CROWN(DT_Plan_Sys):
-    """Open-loop planned DT system reachability.
+    """Bound discrete-time trajectories under open-loop plans using CROWN."""
 
-    rhs: Callable[[Array], Array]  # augmented-state RHS x' = f(t,x) with du=0
-
-    Inherits CT_Ctl_Sys to reuse configuration and simulation API,
-    and CONTAINS an CT_Dyn_Reach instance sized for the augmented state (D_s + D_a).
-    The outer loop performs controller updates (via CROWN) and the inner loop
-    advances K ODE steps by delegating to CT_Dyn_Reach.step_once().
-    """
     def __init__(self,
                  rhs: Callable[[Array], Array],
                  state_dim: int,
@@ -54,9 +47,8 @@ class DT_Plan_Reach_CROWN(DT_Plan_Sys):
         self.Da = int(self.action_dim)
         self.D  = self.Ds + self.Da
         self.V  = self.D + 1
-        # Inner ODE reach core over augmented state
         self.dyn_reach = DT_Dyn_Reach(
-            rhs=self.rhs,                # augmented-state RHS with du=0
+            rhs=self.rhs,
             state_dim=self.D,
             nn_dyn=self.nn_dyn,
             step_size=self.step_size,
@@ -80,13 +72,18 @@ class DT_Plan_Reach_CROWN(DT_Plan_Sys):
         n_plan_steps = _horizon_intervals(
             n_total_steps, self.n_steps_per_plan, "n_steps_per_plan"
         )
+        # JAX Verify uses default-dtype zeros for affine VJPs. Widen the
+        # box to that precision when needed so its traced primitives agree.
+        dtype = jnp.result_type(Z0_lo.dtype, Z0_hi.dtype, jnp.asarray(0.0).dtype)
+        Z0_lo = Z0_lo.astype(dtype)
+        Z0_hi = Z0_hi.astype(dtype)
         n_partition = Z0_lo.shape[0]
         action_seq = _normalize_action_seq(
             action_seq,
             batch_size=n_partition,
             n_plan_steps=n_plan_steps,
             action_dim=self.Da,
-            dtype=Z0_lo.dtype,
+            dtype=dtype,
         )
         n_plan = action_seq.shape[1]
         Z0_lo = Z0_lo.repeat(n_plan, axis=0)
