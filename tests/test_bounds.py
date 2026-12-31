@@ -6,6 +6,8 @@ import numpy as np
 
 from src import interval as iv
 from src.interval import Interval
+from src.polynomial import QuadPoly
+from src.taylor_model import QuadTM, _tm_unary_lagrange1, _tm_unary_lagrange2
 
 
 def test_derivative_intervals():
@@ -45,3 +47,49 @@ def test_jit_domains():
         np.testing.assert_array_equal(jnp.isneginf(result.lo), mask)
         np.testing.assert_array_equal(jnp.isposinf(result.hi), mask)
         assert jnp.all(result.lo <= result.hi)
+
+
+def check_residual(a, out, fn, lo, hi):
+    # Evaluate the restricted polynomial directly, independently of interval code.
+    def evaluate(p, z):
+        return np.asarray(p.c) + np.sum((np.asarray(p.L) + z[..., :1]*np.asarray(p.Lt))*z, axis=-1)
+
+    mesh = np.array(np.meshgrid(*([np.linspace(0, 1, 5)]*a.V))).reshape(a.V, -1).T
+    z = np.asarray(lo)[None, :, None, :] + mesh[:, None, None, :]*np.asarray(hi - lo)[None, :, None, :]
+    for r in (a.R.lo, a.R.midpoint(), a.R.hi):
+        residual = fn(evaluate(a.P, z) + np.asarray(r)) - evaluate(out.P, z)
+        assert np.all(residual >= np.asarray(out.R.lo) - 2e-6)
+        assert np.all(residual <= np.asarray(out.R.hi) + 2e-6)
+    assert jnp.all(jnp.isfinite(out.R.width()))
+
+
+def test_signed_residual_and_affine():
+    lo, hi = jnp.array([[0., -1.], [0.6, -0.4]]), jnp.ones((2, 2))
+    p = QuadPoly(jnp.array([[0.], [0.4]]), jnp.array([[[0.2, 0.]], [[0.3, -0.2]]]),
+                 jnp.array([[[-0.1, 0.]], [[-0.12, 0.15]]]))
+    a = QuadTM(p, Interval.unit(2, 1).scale(0.01))
+    for order in (_tm_unary_lagrange1, _tm_unary_lagrange2):
+        def apply(x):
+            return order(x, jnp.exp, jnp.exp, jnp.exp, lo, hi, iv.iv_exp, iv.iv_exp, iv.iv_exp)
+        out = jax.jit(apply)(a)
+        check_residual(a, out, np.exp, lo, hi)
+        if order is _tm_unary_lagrange2:
+            # t=1, r=-.01 used to give a residual below the reported lower bound.
+            np.testing.assert_allclose(out.P.Lt[0, 0, 0], -0.08, atol=1e-7)
+            assert out.R.width()[0, 0] < 0.06
+        else:
+            assert jnp.all(out.P.Lt == 0)
+
+
+def test_one_sided_and_constant():
+    lo, hi = jnp.array([[0.9]]), jnp.array([[1.]])
+    def apply(x):
+        return _tm_unary_lagrange2(x, jnp.log, lambda c: 1/c, lambda c: -1/c**2,
+                                   lo, hi, iv.iv_log, iv.iv_log_fpp, iv.iv_log_fppp)
+    a = QuadTM.var(1, 1, 1, 0)
+    a.P.c = jnp.ones((1, 1))
+    check_residual(a, jax.jit(apply)(a), np.log, lo, hi)
+    constant = QuadTM.const(1, 1, 1, 1e-9)
+    constant.R = Interval.unit(1, 1).scale(2e-9)
+    out = jax.jit(apply)(constant)
+    assert jnp.isneginf(out.R.lo).all() and jnp.isposinf(out.R.hi).all()

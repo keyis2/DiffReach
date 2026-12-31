@@ -1225,8 +1225,8 @@ class QuadPoly:
         return jnp.allclose(self.c, 0) & jnp.allclose(self.L, 0) & jnp.allclose(self.Lt, 0)
 
     def is_const_poly(self) -> Array:
-        """Check if polynomial is identically zero poly over all batches and dimensions."""
-        return jnp.allclose(self.L, 0) & jnp.allclose(self.Lt, 0)
+        """Only exact zero coefficients permit constant interval composition."""
+        return jnp.all(self.L == 0) & jnp.all(self.Lt == 0)
 
     # ---- Affine composition z ↦ A z + b, with time at index 0 ----
     def compose_affine(self, other: QuadPoly) -> "QuadPoly":

@@ -6,7 +6,7 @@ from typing import Callable
 import jax
 import jax.numpy as jnp
 
-from src.interval import Interval, iv_sub_nonneg
+from src.interval import Interval
 from src.polynomial import QuadPoly, _poly_unary1, _poly_unary2
 import src.settings as settings
 
@@ -588,6 +588,32 @@ def tm_unary_lagrange(
     else:
         return _tm_unary_lagrange2(A, f, df, fpp, box_lo, box_hi, iv_f, iv_fpp, iv_fppp)
 
+def _constant_image(P, image):
+    # Avoid taking the midpoint of [-inf, inf] on invalid lanes.
+    finite = jnp.isfinite(image.lo) & jnp.isfinite(image.hi)
+    mid = jnp.where(finite, 0.5 * image.lo + 0.5 * image.hi, 0.)
+    poly = QuadPoly(mid, jnp.zeros_like(P.L), jnp.zeros_like(P.Lt), P.out_shape)
+    return QuadTM(poly, image.sub(mid)._unbounded_where(~finite))
+
+
+def _lagrange_segment(c, T):
+    # The intermediate point can lie outside c + T when 0 is not in T.
+    return Interval(c + jnp.minimum(T.lo, 0), c + jnp.maximum(T.hi, 0))
+
+
+def _unary_result(P, R, H, domain, iv_f):
+    # At a singular derivative (e.g. sqrt at zero) use the function image
+    # on the actual input range. Invalid images stay unbounded.
+    valid = jnp.isfinite(H.lo) & jnp.isfinite(H.hi)
+    if iv_f is None:
+        return QuadTM(P, R._unbounded_where(~valid))
+    fallback = _constant_image(P, iv_f(domain))
+    poly = QuadPoly(jnp.where(valid, P.c, fallback.P.c),
+                    jnp.where(valid[..., None], P.L, 0.),
+                    jnp.where(valid[..., None], P.Lt, 0.), P.out_shape)
+    return QuadTM(poly, R.where(valid, fallback.R))
+
+
 def _tm_unary_lagrange1(
     A: QuadTM,
     f: Callable[[Array], Array],
@@ -599,37 +625,13 @@ def _tm_unary_lagrange1(
     iv_fpp: Callable[[Interval], Interval],
     iv_fppp: Callable[[Interval], Interval],
 ) -> QuadTM:
-    """
-    Flow*-mirroring order-1 keep:
-    P_keep = f(c) + f'(c) * g,  g = P - c.
-    R_out  ⊇ f'(c) * R_in  ⊕  (1/2) * T^2 * hull(f''(c+T)),  T = range(g) ⊕ R_in.
-    """
+    def general(A):
+        return _tm_unary_lagrange1_general(A, f, df, box_lo, box_hi, iv_fpp, iv_f)
 
-    c = A.P.c
+    return jax.lax.cond(A.P.is_const_poly(),
+                        lambda A: _constant_image(A.P, iv_f(A.R.add(A.P.c))),
+                        general, A)
 
-    is_const_poly = A.P.is_const_poly()
-    def _branch_const_poly(A: QuadTM):
-        is_zero_R = A.R.is_zero()
-        def _branch_zero_R(A: QuadTM):
-            # Exact composition at a point
-            tm_out = A.clone()
-            tm_out.P.c = f(c)
-            return tm_out
-        def _branch_nonzero_R(A: QuadTM):
-            # Tight interval composition with recentering
-            I_in  = A.R.add(c)   # c ⊕ R
-            I_out = iv_f(I_in)     # hull(f(c ⊕ R))
-            m = I_out.midpoint()
-            tm_out = A.clone()
-            tm_out.P.c = m
-            tm_out.R = I_out.sub(m)
-            return tm_out
-        return jax.lax.cond(is_zero_R, _branch_zero_R, _branch_nonzero_R, A)
-    
-    def _branch_general(A: QuadTM):
-        return _tm_unary_lagrange1_general(A, f, df, box_lo, box_hi, iv_fpp)
-    
-    return jax.lax.cond(is_const_poly, _branch_const_poly, _branch_general, A)
 
 def _tm_unary_lagrange1_general(
     A: QuadTM,
@@ -638,41 +640,18 @@ def _tm_unary_lagrange1_general(
     box_lo: Array,
     box_hi: Array,
     iv_fpp: Callable[[Interval], Interval],
+    iv_f=None,
 ) -> QuadTM:
-    """
-    Flow*-mirroring order-1 keep:
-    P_keep = f(c) + f'(c) * g,  g = P - c.
-    R_out  ⊇ f'(c) * R_in  ⊕  (1/2) * T^2 * hull(f''(c+T)),  T = range(g) ⊕ R_in.
-    """
+    # An affine output cannot retain t*(Lt·z). Propagate it with R.
+    P, dropped = A.P._truncate_to_affine(box_lo, box_hi)
+    P.out_shape = A.P.out_shape
+    Q = dropped.add(A.R)
+    T = QuadPoly._lin_form_interval(P.L, box_lo, box_hi).add(Q)
+    H = iv_fpp(_lagrange_segment(P.c, T))
+    kept = _poly_unary1(P, f, df)
+    R = Q.scale(df(P.c)).add(T.square().mul(H).scale(0.5))
+    return _unary_result(kept, R, H, T.add(P.c), iv_f)
 
-    c = A.P.c
-    # 1) Kept poly (affine)
-    Pkeep = _poly_unary1(A.P, f, df)
-    
-    # 2) Linear propagation of input remainder: f'(c) * R_in
-    s1 = df(A.P.c)                     # shape [B,D]
-    R_lin = A.R.scale(s1)
-
-    # 3) Range of g = P - c
-    I_poly = A.P._eval_interval_affine(box_lo, box_hi)  # Interval of P
-    
-    G = I_poly.sub(c)    # I_poly - c
-
-    # 4) T = G ⊕ R_in
-    T = G.add(A.R)
-
-    # 5) H = hull(f''(c + T))
-    CplusT = T.add(c)
-    H = iv_fpp(CplusT)
-
-    # 6) R2 = 0.5 * T^2 * H
-    T2 = T.square()
-    half = Interval(jnp.asarray(0.5, A.P.c.dtype), jnp.asarray(0.5, A.P.c.dtype))
-    R2 = T2.mul(H).mul(half)
-
-    # 7) Total remainder
-    R = R_lin.add(R2)
-    return QuadTM(Pkeep, R)
 
 def _tm_unary_lagrange2(
     A: QuadTM,
@@ -685,31 +664,13 @@ def _tm_unary_lagrange2(
     iv_fpp: Callable[[Interval], Interval],
     iv_fppp: Callable[[Interval], Interval],
 ) -> QuadTM:
-    c = A.P.c
+    def general(A):
+        return _tm_unary_lagrange2_general(A, f, df, fpp, box_lo, box_hi, iv_fpp, iv_fppp, iv_f)
 
-    is_const_poly = A.P.is_const_poly()
-    def _branch_const_poly(A: QuadTM):
-        is_zero_R = A.R.is_zero()
-        def _branch_zero_R(A: QuadTM):
-            # Exact composition at a point
-            tm_out = A.clone()
-            tm_out.P.c = f(c)
-            return tm_out
-        def _branch_nonzero_R(A: QuadTM):
-            # Tight interval composition with recentering
-            I_in  = A.R.add(c)   # c ⊕ R
-            I_out = iv_f(I_in)     # hull(f(c ⊕ R))
-            m = I_out.midpoint()
-            tm_out = A.clone()
-            tm_out.P.c = m
-            tm_out.R = I_out.sub(m)
-            return tm_out
-        return jax.lax.cond(is_zero_R, _branch_zero_R, _branch_nonzero_R, A)
-    
-    def _branch_general(A: QuadTM):
-        return _tm_unary_lagrange2_general(A, f, df, fpp, box_lo, box_hi, iv_fpp, iv_fppp)
-    
-    return jax.lax.cond(is_const_poly, _branch_const_poly, _branch_general, A)
+    return jax.lax.cond(A.P.is_const_poly(),
+                        lambda A: _constant_image(A.P, iv_f(A.R.add(A.P.c))),
+                        general, A)
+
 
 def _tm_unary_lagrange2_general(
     A: QuadTM,
@@ -720,92 +681,26 @@ def _tm_unary_lagrange2_general(
     box_hi: Array,
     iv_fpp: Callable[[Interval], Interval],
     iv_fppp: Callable[[Interval], Interval],
+    iv_f=None,
 ) -> QuadTM:
-    """
-    Order-2 keep for unary f(TM) with restricted quadratic basis {1, z, t·z}, t>=0.
-    Kept polynomial:
-        P_keep = f(c)
-               + f'(c) * (Δ1 + Δ2)
-               + 0.5 * f''(c) * proj(Δ1^2)
-      where Δ1 = L·z = a t + b·x, Δ2 = t(Lt·z) = u t^2 + Σ v_j t x_j,
-            proj(Δ1^2) = a^2 t^2 + 2 a t (b·x).
-
-    Remainder:
-        R_out ⊇ f'(c) * R_in
-                 ⊕ 0.5 * ( (T^2 ⊖ I_proj)_+ * hull(f''(c+T)) )
-                 ⊕ (1/6) * T^3 * hull(f'''(c+T)),
-      where T = range(Δ1+Δ2) ⊕ R_in, and
-            I_proj = range( a^2 t^2 + 2 a t (b·x) )  (pure geometry).
-
-    Notes:
-    - Uses Horner eval for P to build ranges with t>=0.
-    - Avoids double-counting the kept piece of Δ1^2 in the second-order remainder.
-    """
-
+    """Keep f(c) + f'(c)(P-c) and the representable part of f''(c)(L·z)²/2."""
     P, R = A.P, A.R
-    c  = P.c                     # [B,D]
-    L  = P.L                     # [B,D,V] (0: t, 1..: x)
-    Lt = P.Lt                    # [B,D,V] (0: t^2, 1..: t x_j)
-    B, Dm, V = L.shape
-    assert V >= 2, "Expect at least one state dimension (V=D+1)."
+    kept = _poly_unary2(P, f, df, fpp)
+    t = Interval(box_lo[:, :1], box_hi[:, :1])
+    at = t.scale(P.L[..., 0])
+    B = QuadPoly._lin_form_interval(P.L[..., 1:], box_lo[:, 1:], box_hi[:, 1:])
+    U = QuadPoly._lin_form_interval(P.Lt, box_lo, box_hi)
+    Q = t.mul(U).add(R)
+    T = t.mul(U.add(P.L[..., 0])).add(B).add(R)
 
-    # ---- pointwise derivatives at c ----
-    s0 = f(c)                    # [B,D]
-    s1 = df(c)                   # [B,D]
-    s2 = fpp(c)                  # [B,D]
-
-    # ---- Kept polynomial ----
-    a = L[:, :, 0]               # [B,D]      (L_t)
-    b = L[:, :, 1:]              # [B,D,V-1]  (L_x)
-
-    P_keep = _poly_unary2(A.P, f, df, fpp)
-
-    # ---- Build T = range(Δ1+Δ2) ⊕ R_in  (full polynomial g = P - c) ----
-    I_poly = P.eval_interval(box_lo, box_hi)        # Horner, t>=0
-    G = I_poly.sub(c)                               # = range(Δ1+Δ2)
-    T = G.add(R)                                    # include model remainder
-
-    # ---- H = hull(f''(c + T)), H3 = hull(f'''(c + T)) ----
-    CplusT = T.add(c)
-    H  = iv_fpp(CplusT)
-    H3 = iv_fppp(CplusT)
-
-    # ---- I_proj = range( a^2 t^2 + 2 a t (b·x) ) on the box ----
-    t_lo, t_hi = box_lo[:, 0], box_hi[:, 0]         # [B]
-    Xlo,  Xhi  = box_lo[:, 1:], box_hi[:, 1:]       # [B,V-1]
-
-    # a^2 t^2
-    a2 = a * a                                      # [B,D] nonnegative
-    t2_lo = (t_lo ** 2)[:, None]                    # [B,1], broadcast over D
-    t2_hi = (t_hi ** 2)[:, None]
-    a2t2_lo = jnp.minimum(a2 * t2_lo, a2 * t2_hi)   # [B,D]
-    a2t2_hi = jnp.maximum(a2 * t2_lo, a2 * t2_hi)
-
-    # 2 a t (b·x)
-    # (b·x) interval via linear form
-    Ix = QuadPoly._lin_form_interval(b, Xlo, Xhi)   # [B,D] interval of b·x
-    It = Interval.from_scalar_bounds(t_lo, t_hi, Dm)  # [B,D] time interval
-    tIx = It.mul(Ix)                                # [B,D] interval of t*(b·x)
-    two_a = 2.0 * a
-    two_a_tIx_lo = jnp.minimum(two_a * tIx.lo, two_a * tIx.hi)
-    two_a_tIx_hi = jnp.maximum(two_a * tIx.lo, two_a * tIx.hi)
-
-    I_proj = Interval(a2t2_lo + two_a_tIx_lo, a2t2_hi + two_a_tIx_hi)  # [B,D]
-
-    # ---- Second-order remainder WITHOUT double-counting kept proj(Δ1^2) ----
-    T2 = T.square()                               # [B,D]
-    T2_rem = iv_sub_nonneg(T2, I_proj)     # remove the kept chunk
-    half = Interval(jnp.array(0.5, c.dtype), jnp.array(0.5, c.dtype))
-    R2 = T2_rem.mul(H).mul(half)
-
-    # ---- Linear propagation & Lagrange 3rd-order tail ----
-    R1 = R.scale(s1)                               # f'(c) * R_in
-    T3 = T.pow(3)
-    sixth = Interval(jnp.array(1.0/6.0, c.dtype), jnp.array(1.0/6.0, c.dtype))
-    R3 = T3.mul(H3).mul(sixth)
-
-    R_out = R1.add(R2).add(R3)
-    return QuadTM(P_keep, R_out)
+    # T = at + B + Q. The basis keeps (at)² + 2atB, leaving
+    # (B + Q)² + 2atQ. The cross term can have either sign.
+    discarded = B.add(Q).square().add(at.mul(Q).scale(2))
+    R2 = discarded.scale(0.5 * fpp(P.c))
+    H3 = iv_fppp(_lagrange_segment(P.c, T))
+    R3 = T.pow(3).mul(H3).scale(1.0 / 6.0)
+    out = R.scale(df(P.c)).add(R2).add(R3)
+    return _unary_result(kept, out, H3, T.add(P.c), iv_f)
 
 
 # ---------- PyTree registrations ----------
