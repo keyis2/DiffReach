@@ -105,6 +105,19 @@ The analytical interpreter supports arithmetic, squares, common unary functions,
 - The launchers enable JAX 64-bit mode for operations such as neural bound propagation. The default initial boxes and Taylor coefficients still use float32. Floating-point rounding can still affect enclosure soundness, and interval calculations lack a general outward-rounding guarantee. Step size, horizon, partitioning, and the initial remainder can affect enclosure quality or cause the Picard check to fail. Neural verification requires ONNX operations supported by both the JAX importer and the bound propagation code. The optional discrete-time CROWN planning baseline also requires support for every operation in the unrolled dynamics. Use the default engine for analytical dynamics with sine terms.
 - Simulation compares sampled trajectories with the computed boxes at recorded times. Finding a violation is a diagnostic, and seeing no violations only covers those samples. A safety proof requires a sound enclosure and a separate check of the safety property over it.
 
+## License
+
+The original DiffReach code and documentation are available under the [MIT License](LICENSE).
+
+The MIT grant excludes third-party material. In particular, [the CROWN wrapper](src/crown_wrapper.py) includes code adapted from [immrax](https://github.com/keyis2/immrax/blob/a433de615cf4d683a4705706c18d7e71e82c4914/immrax/neural.py). The two continuous-time controllers come from [ARCH-COMP 2025](https://github.com/verivital/ARCH-COMP2025).
+
+| Local controller | Upstream model |
+| --- | --- |
+| `models/controllers/ct_ctl/cartpole.onnx` | [CartPole](https://github.com/verivital/ARCH-COMP2025/blob/7ed57810ab679ed6c757d330cb9647a52c2e579d/benchmarks/CartPole/model.onnx) |
+| `models/controllers/ct_ctl/single_pendulum.onnx` | [Single Pendulum](https://github.com/verivital/ARCH-COMP2025/blob/7ed57810ab679ed6c757d330cb9647a52c2e579d/benchmarks/Single_Pendulum/controller_single_pendulum.onnx) |
+
+Check the upstream terms or obtain permission before redistributing those materials.
+
 ## Citation
 
 ```bibtex
