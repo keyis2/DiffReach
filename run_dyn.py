@@ -23,7 +23,7 @@ from src.utils.load import (
     load_nn_dynamics
 )
 from src.utils.vis import visualize_flowpipe_time, visualize_flowpipe_xy
-from src.systems import CT_Dyn_Sys, DT_Dyn_Sys
+from src.systems import CT_Dyn_Sys, DT_Dyn_Sys, _positive_step_count
 from src.reachability import CT_Dyn_Reach, DT_Dyn_Reach
 from src.reachability_baseline import CT_Dyn_Reach_immrax
 import src.settings as settings
@@ -51,9 +51,13 @@ class Launcher_DynSys:
         self.nn_dyn: bool = bool(cfg.get("nn_dyn", False))
         self.var_names: List[str] = list(cfg["variable_names"])
 
-        self.n_total_steps: int = int(cfg["n_total_steps"])
+        self.n_total_steps: int = _positive_step_count(cfg["n_total_steps"], "n_total_steps")
         self.discrete: bool = bool(cfg.get("discrete", False))
-        self.step_size: float = float(cfg["step_size"])
+        self.step_size = float(cfg["step_size"])
+        if self.discrete:
+            if self.step_size != 1:
+                raise ValueError("Discrete-time dynamics require step_size=1.")
+            self.step_size = 1
 
         init_remainder = cfg.get("init_remainder", 1e-1)
         if isinstance(init_remainder, list):
@@ -103,12 +107,9 @@ class Launcher_DynSys:
     def _build_system(self):
         assert self.D_a == 0, "This launcher is for dynamics without control."
         if self.discrete:
-            self.step_size: int = int (self.cfg["step_size"])
-            assert self.step_size == 1, "Discrete-time dynamics only support step_size=1."
             self.dynamics_class = DT_Dyn_Sys
             self.reach_class = DT_Dyn_Reach
         else:
-            self.step_size: float = float(self.cfg["step_size"])
             self.dynamics_class = CT_Dyn_Sys
             if self.cfg.get("engine", "") == "immrax":
                 print("[info] Using immrax-based reachability engine.")
